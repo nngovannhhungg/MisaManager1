@@ -194,6 +194,10 @@
                     ToolTip="Tên hàng trùng nhiều mã cùng ĐVT (ví dụ Phân kali = HH_03, HH_50): mặc định tool dùng mã số nhỏ nhất; chọn mã khác ở đây nếu cần"/>
           <MenuItem x:Name="OpeningStockMenuItem" Header="Nạp tồn kho đầu kỳ…" Click="ChooseOpeningStock_Click" IsEnabled="{Binding CanEditSource}"
                     ToolTip="Nạp báo cáo Tổng hợp tồn kho xuất từ MISA (ví dụ từ ngày 01/01/2026), chỉ cần một lần: cột Đầu kỳ là tồn cuối năm trước. Từ đó mỗi lần mở Excel bán ra tool tự cân đối tồn kho (chọn mã để không mã nào âm kho) và nạp file đã cân đối"/>
+          <MenuItem x:Name="ReferenceMenuItem" Header="Nạp dữ liệu MISA mẫu (chọn mã hàng theo từng hóa đơn)…" Click="ChooseReference_Click" IsEnabled="{Binding CanEditSource}"
+                    ToolTip="Nạp file Xuất khẩu dữ liệu của MISA đã nhập xong (.zip hoặc .xml). Từ đó mỗi lần mở Excel bán ra/mua vào, dòng hàng của hóa đơn có trong file này lấy đúng mã hàng (và ĐVT nếu MISA đã quy đổi) như trong MISA mẫu thay vì tool tự chọn mã"/>
+          <MenuItem x:Name="ClearReferenceMenuItem" Header="Bỏ dữ liệu MISA mẫu" Click="ClearReference_Click" IsEnabled="{Binding CanEditSource}"
+                    ToolTip="Quay lại cách tool tự chọn mã hàng theo tên và tự cân đối tồn kho"/>
           <MenuItem x:Name="AllowItemCreationItem" Header="Tự thêm mã hàng mới vào MISA" IsCheckable="True" Click="AllowItemCreation_Click"
                     IsEnabled="{Binding CanEditSource}"
                     ToolTip="Bật: mặt hàng chưa có trong danh mục được tool tạo mã mới (F9) trong MISA. Tắt: hóa đơn đó dừng trước khi nhập, ghi Chưa hoàn thành."/>

@@ -265,6 +265,21 @@ Cách chọn mã cho từng dòng bán (theo ngày; cùng ngày thì hàng mua v
 - Hóa đơn đã ghi sổ trong MISA vẫn được tính vào cân đối theo mã tool chọn (tool không biết MISA đã dùng mã nào), nên cân
   đối trước khi nhập bán ra. File bán ra có ô công thức/ô lỗi thì không cân đối được: xuất giá trị tĩnh trước.
 
+### Mã hàng theo dữ liệu MISA mẫu
+
+**••• → Nạp dữ liệu MISA mẫu…**: chọn file **Xuất khẩu dữ liệu** (zip hoặc xml) của một MISA đã nhập xong, lưu tại
+`reference-vouchers.json` của công ty. Từ đó, mỗi dòng của hóa đơn có trong file đó (bán ra: ký hiệu + số; mua vào: MST người
+bán + số; chứng từ "760+1425" tính cho từng số) lấy đúng **mã hàng** MISA đã dùng, và ĐVT/số lượng/đơn giá của MISA khi MISA
+đã quy đổi (250 kg → 0,25 Tấn). Dòng ghép theo thứ tự, lệch thì theo dòng cùng số lượng; mỗi dòng mẫu chỉ dùng một lần.
+
+- Mua hàng: mở Excel mua vào, tool ghi `<tên>_ma_hang_misa.xlsx` (cột **Mã hàng**) rồi nạp file đó. Hóa đơn hàng hóa nằm trong
+  khoảng ngày của dữ liệu mẫu mà không có trong đó được ghi **Dịch vụ** ở cột Phân loại (MISA mẫu không nhập kho).
+- Bán hàng: bước tự cân đối dùng mã mẫu cho các dòng đó (kể cả khi thiếu tồn), chỉ tự chọn mã cho các dòng còn lại.
+- Mã mẫu chưa có trong danh mục đã nạp được báo để xuất lại danh mục. **••• → Bỏ dữ liệu MISA mẫu** quay lại cách chọn cũ.
+
+Riêng **Lá Việt**, hộp "Tổng tiền thuế GTGT … chênh lệch … Bạn có muốn chương trình tự điều chỉnh …?" khi Cất luôn được
+trả lời **Không** (giữ tiền thuế theo hóa đơn); công ty khác vẫn trả lời Có khi chênh lệch không quá 2 đồng.
+
 ## Hóa đơn đã ghi sổ
 
 File hóa đơn bán ra có thể là **zip các hóa đơn HTML tải từ cổng thuế** (hoặc một file HTML) thay cho Excel cũ: tool đọc

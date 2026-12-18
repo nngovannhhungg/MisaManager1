@@ -649,7 +649,9 @@ public partial class MainWindow : Window
         try
         {
             var stock = services.OpeningStock;
-            var plan = await Task.Run(() => StockBalancer.Plan(services.ItemCatalog, stock.Snapshot(), stock.AsOf, purchases.Result.Invoices, sales.Invoices));
+            var reference = services.ReferenceVouchers.Snapshot();
+            var plan = await Task.Run(() => StockBalancer.Plan(services.ItemCatalog, stock.Snapshot(), stock.AsOf, purchases.Result.Invoices,
+                sales.Invoices, reference));
             var source = sales.Source.FilePath;
             var data = workbook is { } loaded && loaded.Sha256 == sales.Source.Sha256 ? loaded : await services.WorkbookReader.ReadAsync(source);
             var (balanced, report) = await Task.Run(() => WriteBalance(source, data, sales, plan));
@@ -657,12 +659,121 @@ public partial class MainWindow : Window
             await OpenWorkbookAsync(balanced);
             StatusLabel.ToolTip = summary + $"\n\nFile bán ra đã cân đối: {balanced}\nBáo cáo chi tiết: {report}";
             var negative = plan.NegativeCodes;
+            var referenced = plan.Sales.Count(line => line.Kind == StockAllocationKind.Reference);
             return $"đã tự cân đối tồn kho ({Path.GetFileName(balanced)}): "
+                + (referenced > 0 ? $"{referenced:N0}/{plan.Sales.Count:N0} dòng lấy mã theo dữ liệu MISA mẫu, " : "")
                 + (negative.Count == 0 ? "không mã nào âm kho" : $"còn {negative.Count} mã âm kho ({string.Join(", ", negative.Take(5).Select(code => code.Code))}"
                     + (negative.Count > 5 ? "…" : "") + ")")
                 + $" · báo cáo {Path.GetFileName(report)} (rê chuột để xem chi tiết)";
         }
         catch (Exception error) { return "không cân đối được tồn kho: " + error.Message; }
+    }
+
+    /// <summary>
+    /// With reference MISA data loaded, writes the purchase workbook with each line's code from the same invoice there (and
+    /// "Dịch vụ" for goods invoices of its period it does not hold) next to the source, and loads it in place of the source.
+    /// </summary>
+    private async Task<string?> CodePurchasesAsync(ImportResult purchases)
+    {
+        var services = ((App)Application.Current).Services;
+        var reference = services.ReferenceVouchers.Snapshot();
+        if (!Purchase || fuelCostMode || purchases.Invoices.Count == 0 || !reference.Any(voucher => voucher.Purchase)
+            || IsCodedPurchaseWorkbook(purchases.Source.FilePath)) return null;
+        StatusLabel.ToolTip = null;
+        StatusLabel.Text = "Đang lấy mã hàng theo dữ liệu MISA mẫu...";
+        try
+        {
+            var plan = await Task.Run(() => StockBalancer.ReferencePurchases(services.ItemCatalog, purchases.Invoices, reference));
+            if (plan.Lines.Count == 0 && plan.Missing.Count == 0) return "dữ liệu MISA mẫu không có hóa đơn nào của file mua vào này";
+            var source = purchases.Source.FilePath;
+            var data = workbook is { } loaded && loaded.Sha256 == purchases.Source.Sha256 ? loaded : await services.WorkbookReader.ReadAsync(source);
+            var (coded, count, marked) = await Task.Run(() => WriteCodedPurchases(source, data, purchases, plan));
+            await OpenWorkbookAsync(coded);
+            var details = new List<string> { $"Đã lấy mã hàng theo dữ liệu MISA mẫu ({services.ReferenceVouchers.Source}) cho {count:N0} dòng." };
+            if (plan.Missing.Count > 0)
+                details.Add((marked ? "Đánh dấu Dịch vụ (không nhập kho) " : "Không đánh dấu được (file không có cột Phân loại) ")
+                    + $"{plan.Missing.Count:N0} hóa đơn hàng hóa không có trong dữ liệu MISA mẫu: "
+                    + string.Join(", ", plan.Missing.Take(20).Select(invoice => invoice.Identity.Number)) + (plan.Missing.Count > 20 ? "…" : ""));
+            if (plan.Unpaired.Count > 0)
+                details.Add($"{plan.Unpaired.Count:N0} dòng không tìm thấy dòng cùng số lượng trong dữ liệu mẫu, tool tự chọn mã như trước: "
+                    + string.Join("; ", plan.Unpaired.Take(10)) + (plan.Unpaired.Count > 10 ? "…" : ""));
+            details.Add("File mua vào đã lấy mã: " + coded);
+            StatusLabel.ToolTip = string.Join("\n", details);
+            return $"đã lấy mã hàng theo dữ liệu MISA mẫu cho {count:N0} dòng ({Path.GetFileName(coded)})"
+                + (plan.Missing.Count > 0 ? $" · {plan.Missing.Count:N0} hóa đơn không có trong dữ liệu mẫu" + (marked ? " được đánh dấu Dịch vụ" : "") : "")
+                + (plan.Unpaired.Count > 0 ? $" · {plan.Unpaired.Count:N0} dòng tool tự chọn mã" : "") + " (rê chuột để xem chi tiết)";
+        }
+        catch (Exception error) { return "không lấy được mã hàng theo dữ liệu MISA mẫu: " + error.Message; }
+    }
+
+    private static bool IsCodedPurchaseWorkbook(string path)
+        => Path.GetFileNameWithoutExtension(path).EndsWith(CodedPurchaseSuffix, StringComparison.OrdinalIgnoreCase);
+
+    private const string CodedPurchaseSuffix = "_ma_hang_misa";
+
+    // Next to the purchase file, or with the app data when that folder is read-only or the file is open in Excel.
+    private static (string Path, int Coded, bool Marked) WriteCodedPurchases(string source, WorkbookData data, ImportResult purchases,
+        ReferencePurchasePlan plan)
+    {
+        var name = Path.GetFileNameWithoutExtension(source) + CodedPurchaseSuffix + ".xlsx";
+        try
+        {
+            var path = Path.Combine(Path.GetDirectoryName(source)!, name);
+            var (coded, marked) = StockBalanceWorkbook.WritePurchases(data, purchases, plan, path);
+            return (path, coded, marked);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), ProductIdentity.TechnicalName,
+                "purchases", DateTime.Now.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture));
+            Directory.CreateDirectory(folder);
+            var path = Path.Combine(folder, name);
+            var (coded, marked) = StockBalanceWorkbook.WritePurchases(data, purchases, plan, path);
+            return (path, coded, marked);
+        }
+    }
+
+    private async void ChooseReference_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFileDialog { Filter = "Dữ liệu xuất khẩu MISA (*.zip;*.xml)|*.zip;*.xml", CheckFileExists = true, Multiselect = false,
+            Title = "Chọn file Xuất khẩu dữ liệu của MISA đã nhập xong (zip hoặc xml)" };
+        if (dialog.ShowDialog(this) != true) return;
+        var services = ((App)Application.Current).Services;
+        StatusLabel.ToolTip = null;
+        StatusLabel.Text = "Đang đọc dữ liệu MISA mẫu...";
+        try
+        {
+            var (vouchers, _) = await Task.Run(() => MisaDataExport.Read(dialog.FileName));
+            await Task.Run(() => services.ReferenceVouchers.Replace(vouchers, dialog.FileName));
+            var known = services.ItemCatalog.Snapshot().Select(item => item.Code).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var missing = vouchers.SelectMany(voucher => voucher.Lines).Select(line => line.Code).Distinct(StringComparer.OrdinalIgnoreCase)
+                .Where(code => !known.Contains(code)).Order(ItemCatalogStore.CodeOrder).ToArray();
+            string Range(bool purchase) => vouchers.Where(voucher => voucher.Purchase == purchase).Select(voucher => voucher.Date).ToArray() is { Length: > 0 } days
+                ? $"{days.Length:N0} chứng từ {(purchase ? "mua" : "bán")} {days.Min():dd/MM/yyyy}–{days.Max():dd/MM/yyyy}"
+                : $"không có chứng từ {(purchase ? "mua" : "bán")}";
+            StatusLabel.Text = $"Đã nạp dữ liệu MISA mẫu {Path.GetFileName(dialog.FileName)}: {Range(false)}, {Range(true)}. "
+                + "Mở Excel hóa đơn gốc (mua vào trước, rồi bán ra) để tool lấy mã hàng theo dữ liệu này."
+                + (missing.Length > 0 ? $" Danh mục mã hàng đã nạp thiếu {missing.Length} mã có trong dữ liệu mẫu ("
+                    + string.Join(", ", missing.Take(8)) + (missing.Length > 8 ? "…" : "") + "): xuất lại danh mục từ MISA và nạp lại." : "");
+            if (!fuelCostMode && importModel.Result is { } current && await AfterImportAsync(current) is { } note) StatusLabel.Text += " · " + note;
+        }
+        catch (Exception error) { StatusLabel.Text = "Không nạp được dữ liệu MISA mẫu: " + error.Message; }
+    }
+
+    private async void ClearReference_Click(object sender, RoutedEventArgs e)
+    {
+        var store = ((App)Application.Current).Services.ReferenceVouchers;
+        if (store.Count == 0)
+        {
+            StatusLabel.Text = "Chưa nạp dữ liệu MISA mẫu.";
+            return;
+        }
+        try
+        {
+            await Task.Run(store.Clear);
+            StatusLabel.Text = "Đã bỏ dữ liệu MISA mẫu: tool quay lại tự chọn mã hàng theo tên và tự cân đối tồn kho.";
+        }
+        catch (Exception error) { StatusLabel.Text = "Không bỏ được dữ liệu MISA mẫu: " + error.Message; }
     }
 
     private static bool IsBalancedWorkbook(string path)
@@ -705,6 +816,7 @@ public partial class MainWindow : Window
             $"Đã cân đối {balanced.Length:N0} dòng bán ra ({dates.Min():dd/MM/yyyy} → {dates.Max():dd/MM/yyyy}) với tồn đầu kỳ"
                 + $"{(plan.From is { } from ? " " + from.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture) : "")} và {plan.Purchases:N0} hóa đơn mua vào "
                 + $"({Path.GetFileName(purchaseSource)}, {purchases.Invoices.Count:N0} hóa đơn hàng hóa).",
+            $"• Lấy mã theo dữ liệu MISA mẫu: {Count(StockAllocationKind.Reference):N0} dòng",
             $"• Giữ mã theo tên hàng: {Count(StockAllocationKind.Matched, StockAllocationKind.Fixed):N0} dòng",
             $"• Chuyển sang mã cùng mặt hàng còn tồn (ưu tiên hết tồn đầu năm): {Count(StockAllocationKind.Family):N0} dòng",
             $"• Chuyển sang mã tên gần giống: {Count(StockAllocationKind.Similar):N0} dòng; quy đổi ĐVT: {balanced.Count(line => line.Converted):N0} dòng",
@@ -1121,8 +1233,11 @@ public partial class MainWindow : Window
         catch (Exception error) { if (IsCurrent(work)) ShowImportError(error); }
         finally { EndImport(work); }
         // Sales are balanced against stock right away; the balanced workbook replaces the source in the list.
-        if (!fuelCostMode && toBalance is not null && await AutoBalanceStockAsync(toBalance) is { } note) StatusLabel.Text += " · " + note;
+        if (!fuelCostMode && toBalance is not null && await AfterImportAsync(toBalance) is { } note) StatusLabel.Text += " · " + note;
     }
+
+    // Sales are balanced against stock; purchases take the codes of the reference MISA data.
+    private Task<string?> AfterImportAsync(ImportResult imported) => Purchase ? CodePurchasesAsync(imported) : AutoBalanceStockAsync(imported);
 
     /// <summary>Lists the invoices not yet posted in MISA and returns a status line saying what was left out.</summary>
     private string ShowImported(ImportResult imported, IReadOnlyList<string>? ticked)
@@ -1728,12 +1843,13 @@ public partial class MainWindow : Window
             await Task.Run(services.PostedPurchases.Clear);
             await Task.Run(services.ItemGroups.Clear);
             await Task.Run(services.OpeningStock.Clear);
+            await Task.Run(services.ReferenceVouchers.Clear);
             RefreshCatalogLabel();
             RefreshPartyLabel();
             presentationInitialized = false;
             RefreshWorkflowPanel();
             RefreshRunSummary();
-            StatusLabel.Text = $"Đã xóa sạch dữ liệu: danh sách hóa đơn, {removedItems:N0} mã hàng, nhóm VTHH, tồn kho đầu kỳ, mã khách hàng, nhà cung cấp và hóa đơn đã ghi sổ.";
+            StatusLabel.Text = $"Đã xóa sạch dữ liệu: danh sách hóa đơn, {removedItems:N0} mã hàng, nhóm VTHH, tồn kho đầu kỳ, dữ liệu MISA mẫu, mã khách hàng, nhà cung cấp và hóa đơn đã ghi sổ.";
         }
         catch (Exception error) { StatusLabel.Text = "Không xóa hết được dữ liệu Excel: " + error.Message; }
     }
