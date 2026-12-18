@@ -268,14 +268,19 @@ Cách chọn mã cho từng dòng bán (theo ngày; cùng ngày thì hàng mua v
 ### Mã hàng theo dữ liệu MISA mẫu
 
 **••• → Nạp dữ liệu MISA mẫu…**: chọn file **Xuất khẩu dữ liệu** (zip hoặc xml) của một MISA đã nhập xong, lưu tại
-`reference-vouchers.json` của công ty. Từ đó, mỗi dòng của hóa đơn có trong file đó (bán ra: ký hiệu + số; mua vào: MST người
-bán + số; chứng từ "760+1425" tính cho từng số) lấy đúng **mã hàng** MISA đã dùng, và ĐVT/số lượng/đơn giá của MISA khi MISA
-đã quy đổi (250 kg → 0,25 Tấn). Dòng ghép theo thứ tự, lệch thì theo dòng cùng số lượng; mỗi dòng mẫu chỉ dùng một lần.
+`reference-vouchers.json` của công ty. Khi đã nạp, dữ liệu mẫu được ưu tiên và tool **không cân đối tồn kho**: mỗi dòng của
+hóa đơn có trong file đó (bán ra: ký hiệu + số; mua vào: MST người bán + số; chứng từ "760+1425" tính cho từng số) lấy đúng
+**mã hàng** MISA đã dùng, và ĐVT/số lượng/đơn giá của MISA khi MISA đã quy đổi (250 kg → 0,25 Tấn). Dòng ghép theo thứ tự,
+lệch thì theo dòng cùng số lượng; mỗi dòng mẫu chỉ dùng một lần. Mở Excel mua vào hoặc bán ra, tool ghi
+`<tên>_ma_hang_misa.xlsx` (cột **Mã hàng**) cạnh file gốc rồi nạp file đó.
 
-- Mua hàng: mở Excel mua vào, tool ghi `<tên>_ma_hang_misa.xlsx` (cột **Mã hàng**) rồi nạp file đó. Hóa đơn hàng hóa nằm trong
-  khoảng ngày của dữ liệu mẫu mà không có trong đó được ghi **Dịch vụ** ở cột Phân loại (MISA mẫu không nhập kho).
-- Bán hàng: bước tự cân đối dùng mã mẫu cho các dòng đó (kể cả khi thiếu tồn), chỉ tự chọn mã cho các dòng còn lại.
-- Mã mẫu chưa có trong danh mục đã nạp được báo để xuất lại danh mục. **••• → Bỏ dữ liệu MISA mẫu** quay lại cách chọn cũ.
+- Mã mẫu được đối chiếu với danh mục mã hàng đã nạp theo tên hàng trong MISA mẫu: cùng mã cùng hàng thì dùng luôn; danh mục
+  có hàng đó dưới mã khác (ví dụ `HH_350` = `CM GOLD 21.10.10`) thì dùng mã của danh mục; không có thì để trống mã và ghi tên
+  hàng theo MISA mẫu để bước **tạo mã mới** của tool tạo (cần bật **Tự thêm mã hàng mới vào MISA**). Mã có tỷ lệ kg/tấn sai trong
+  danh mục được nhập theo ĐVT chính như khi cân đối.
+- Bán ra: dòng mà chứng từ MISA mẫu không có bị bỏ khỏi file (ví dụ HĐ 1889 đã gộp vào chứng từ "1550+1889").
+- Mua vào: hóa đơn hàng hóa nằm trong khoảng ngày của dữ liệu mẫu mà không có trong đó được ghi **Dịch vụ** ở cột Phân loại.
+- **••• → Bỏ dữ liệu MISA mẫu** quay lại cách tự chọn mã và tự cân đối tồn kho.
 
 Riêng **Lá Việt**, hộp "Tổng tiền thuế GTGT … chênh lệch … Bạn có muốn chương trình tự điều chỉnh …?" khi Cất luôn được
 trả lời **Không** (giữ tiền thuế theo hóa đơn); công ty khác vẫn trả lời Có khi chênh lệch không quá 2 đồng.

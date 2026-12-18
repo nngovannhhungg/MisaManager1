@@ -171,7 +171,7 @@ public enum StockAllocationKind
     Unmatched,
     /// <summary>The sales line is excluded because no compatible code has enough stock at the sale date.</summary>
     Skipped = 7,
-    /// <summary>The code (and unit when MISA converted it) of the same line in the reference MISA data file.</summary>
+    /// <summary>The code (and unit when MISA converted it) of the same line in the reference MISA data file (<see cref="ReferenceCoding"/>).</summary>
     Reference = 8
 }
 
@@ -192,11 +192,6 @@ public sealed record StockLineAssignment(string InvoiceId, string LineId, string
     public bool Converted => Unit != SourceUnit || Quantity != SourceQuantity;
 }
 
-/// <param name="Missing">Goods invoices dated within the reference data that it does not hold.</param>
-/// <param name="Unpaired">Lines of referenced invoices without a line of the same quantity there.</param>
-public sealed record ReferencePurchasePlan(IReadOnlyList<StockLineAssignment> Lines, IReadOnlyList<InvoiceDocument> Missing,
-    IReadOnlyList<string> Unpaired);
-
 public sealed record StockCodeBalance(string Code, string Name, string Unit, decimal Opening, decimal Received, decimal Issued,
     decimal Lowest, DateOnly? LowestOn)
 {
@@ -214,30 +209,17 @@ public sealed record StockBalancePlan(DateOnly? From, IReadOnlyList<StockLineAss
 /// Codes still holding stock at the start of the period are sold first until they run out (the line's own code first when it is
 /// one), then the other codes of the same goods (smallest code first), then near-equal names. A line is never split: it goes to the
 /// first code that can cover it entirely. Purchases keep the code the tool gives them, so they must be entered first.
-/// With reference data (a finished MISA data file, <see cref="ReferenceVoucherStore"/>) every line of an invoice found there takes
-/// the code, unit and quantity MISA holds for it instead; only the other lines are chosen as above.
 /// </summary>
 public static class StockBalancer
 {
     private const decimal Tolerance = 0.000001m;
 
     public static StockBalancePlan Plan(ItemCatalogStore catalog, IReadOnlyList<OpeningStockEntry> opening, DateOnly? from,
-        IEnumerable<InvoiceDocument> purchases, IEnumerable<InvoiceDocument> sales, IReadOnlyList<ReferenceVoucher>? reference = null)
+        IEnumerable<InvoiceDocument> purchases, IEnumerable<InvoiceDocument> sales)
     {
         var warnings = new List<string>();
-        var referencePurchases = reference is { Count: > 0 } ? new ReferenceCodes(reference, purchase: true) : null;
-        var referenceSales = reference is { Count: > 0 } ? new ReferenceCodes(reference, purchase: false) : null;
         var items = catalog.Snapshot().GroupBy(item => item.Code, StringComparer.OrdinalIgnoreCase).Select(group => group.First()).ToList();
         var byCode = items.ToDictionary(item => item.Code, StringComparer.OrdinalIgnoreCase);
-        var missingReferenceCodes = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
-        // A reference code missing from the loaded catalog still counts, under the name and unit MISA holds for it.
-        ItemCatalogEntry ReferenceItem(ReferenceLine line)
-        {
-            var known = byCode.GetValueOrDefault(line.Code);
-            if (known is { Name.Length: > 0 }) return known;
-            missingReferenceCodes.Add(line.Code);
-            return byCode[line.Code] = new ItemCatalogEntry(line.Code, line.Name, known?.Unit is { Length: > 0 } unit ? unit : line.Unit);
-        }
         var openingQuantity = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
         var missingOpening = new List<string>();
         foreach (var entry in opening.Where(entry => entry.Code.Trim().Length > 0))
@@ -289,14 +271,8 @@ public static class StockBalancer
             if (DateOf(invoice) is not { } date) continue;
             if (from is { } start && date < start) { before++; continue; }
             purchaseCount++;
-            var referenced = referencePurchases?.Match(invoice);
             foreach (var line in invoice.Lines.Where(line => line.Quantity > 0))
             {
-                if (referenced?.GetValueOrDefault(line.LineId) is { } bought)
-                {
-                    receipts.Add((date, ReferenceItem(bought).Code, bought.StockQuantity));
-                    continue;
-                }
                 var code = line.ItemCode.Trim();
                 var item = code.Length > 0 ? byCode.GetValueOrDefault(code) : Match(line);
                 if (item is null && code.Length == 0 && line.Name.Trim().Length > 0)
@@ -350,11 +326,6 @@ public static class StockBalancer
             warnings.Add($"Bỏ qua {before} hóa đơn trước ngày tồn đầu kỳ {from:dd/MM/yyyy}.");
         lines = [.. lines.OrderBy(entry => entry.Date).ThenBy(entry => NumberOrder(entry.Invoice.Identity.Number))
             .ThenBy(entry => entry.Invoice.Identity.Number, StringComparer.Ordinal).ThenBy(entry => entry.Index)];
-        // Paired in entry order: a voucher entered for "1550+1889" goes to the earlier invoice.
-        var held = new Dictionary<(string Invoice, string Line), ReferenceLine>();
-        if (referenceSales is not null)
-            foreach (var invoice in lines.Select(entry => entry.Invoice).DistinctBy(invoice => invoice.InvoiceId))
-                foreach (var (lineId, match) in referenceSales.Match(invoice)) held[(invoice.InvoiceId, lineId)] = match;
         var arrivals = receipts.OrderBy(receipt => receipt.Date).ToArray();
         var next = 0;
         var skippedSales = new List<string>();
@@ -368,7 +339,8 @@ public static class StockBalancer
             {
                 available[item.Code] = Math.Max(0, available.GetValueOrDefault(item.Code) - entry.StockQuantity);
                 issues.Add((date, item.Code, entry.StockQuantity));
-                var name = EnteredName(line, matched, item);
+                var name = matched is not null && string.Equals(matched.Code, item.Code, StringComparison.OrdinalIgnoreCase)
+                    || ItemCatalogStore.SameItemName(line.Name, item.Name) ? line.Name : item.Name;
                 return new(invoice.InvoiceId, line.LineId, invoice.Identity.Number, date, line.Name, line.Unit, quantity, line.UnitPrice,
                     matched?.Code, item.Code, name, entry.Unit, entry.Quantity, entry.UnitPrice, entry.StockQuantity, kind,
                     0, IsNew(item));
@@ -383,11 +355,6 @@ public static class StockBalancer
                     matchedCode, null, line.Name, line.Unit, 0, null, 0, StockAllocationKind.Skipped, missing > Tolerance ? missing : 0);
             }
 
-            if (held.GetValueOrDefault((invoice.InvoiceId, line.LineId)) is { } heldLine)
-            {
-                assignments.Add(Assign(Match(line), ReferenceItem(heldLine), ReferenceEntry(line, heldLine), StockAllocationKind.Reference));
-                continue;
-            }
             var fixedCode = line.ItemCode.Trim();
             var own = fixedCode.Length > 0 ? byCode.GetValueOrDefault(fixedCode) : Match(line);
             var profile = ItemFamilies.Profile(line.Name, line.Unit);
@@ -418,9 +385,6 @@ public static class StockBalancer
                 : options.Min(option => Math.Max(0, option.Entry.StockQuantity - available.GetValueOrDefault(option.Item.Code)));
             assignments.Add(Skip(own, missing));
         }
-        if (missingReferenceCodes.Count > 0)
-            warnings.Add($"{missingReferenceCodes.Count} mã trong dữ liệu MISA mẫu chưa có trong danh mục mã hàng đã nạp "
-                + $"({List(missingReferenceCodes)}): xuất lại danh mục từ MISA và nạp lại.");
         if (skippedSales.Count > 0)
             warnings.Add($"Bỏ qua {skippedSales.Count} dòng bán ra vì không đủ tồn thực có tại ngày bán hoặc không quy đổi được ({List(skippedSales)}).");
         var balances = Balances(byCode, openingQuantity, receipts, issues, opening);
@@ -436,6 +400,10 @@ public static class StockBalancer
     /// The line entered under <paramref name="item"/>. MISA takes the line's own unit when it is registered on the item and the
     /// tool converts Kg to Tấn itself; any other unit is rewritten to the item's main unit, provided the quantity stays exact.
     /// </summary>
+    /// <summary>Unit, quantity and price to enter <paramref name="line"/> under <paramref name="item"/>; null when not convertible.</summary>
+    internal static (string Unit, decimal Quantity, decimal? UnitPrice)? Entered(InvoiceLine line, ItemCatalogEntry item)
+        => EntryFor(line, item) is { } entry ? (entry.Unit, entry.Quantity, entry.UnitPrice) : null;
+
     private static Entry? EntryFor(InvoiceLine line, ItemCatalogEntry item)
     {
         if (StockUnits.Factor(line.Unit, line.Name, item) is not { } factor || factor <= 0) return null;
@@ -448,19 +416,6 @@ public static class StockBalancer
         if (decimal.Round(stock, 3) != stock) return null;
         var price = line.UnitPrice is { } unitPrice ? unitPrice / factor : (decimal?)null;
         return new(item.Unit, stock, price is { } value ? decimal.Round(value, 4) : null, stock);
-    }
-
-    /// <summary>
-    /// The line as MISA holds it in the reference data: the invoice's own unit and price when MISA kept them, otherwise MISA's
-    /// unit, quantity and price (250 kg entered as 0,25 Tấn).
-    /// </summary>
-    private static Entry ReferenceEntry(InvoiceLine line, ReferenceLine held)
-    {
-        if (ItemCatalogStore.NameKey(line.Unit) == ItemCatalogStore.NameKey(held.Unit) && line.Quantity == held.Quantity)
-            return new(line.Unit, held.Quantity, line.UnitPrice, held.StockQuantity);
-        var price = held.UnitPrice != 0 ? held.UnitPrice
-            : line.AmountBeforeTax is { } amount && held.Quantity != 0 ? decimal.Round(amount / held.Quantity, 4) : line.UnitPrice;
-        return new(held.Unit, held.Quantity, price, held.StockQuantity);
     }
 
     private static ItemCatalogEntry[] Ordered(IEnumerable<ItemCatalogEntry> items, ItemCatalogEntry? own, Func<ItemCatalogEntry, bool> original)
@@ -498,58 +453,6 @@ public static class StockBalancer
                     codeMoves.Where(move => move.Order == 0).Sum(move => move.Delta), -codeMoves.Where(move => move.Order == 1).Sum(move => move.Delta),
                     lowest, lowestOn);
             }).ToArray();
-    }
-
-    /// <summary>
-    /// Purchase lines as the reference data holds them (code, and MISA's unit when it converted the line), the goods invoices of
-    /// its period it does not hold (not entered there as stock purchases) and the lines it could not pair.
-    /// </summary>
-    public static ReferencePurchasePlan ReferencePurchases(ItemCatalogStore catalog, IEnumerable<InvoiceDocument> purchases,
-        IReadOnlyList<ReferenceVoucher> reference)
-    {
-        var codes = new ReferenceCodes(reference, purchase: true);
-        var byCode = catalog.Snapshot().GroupBy(item => item.Code, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
-        var lines = new List<StockLineAssignment>();
-        var missing = new List<InvoiceDocument>();
-        var unpaired = new List<string>();
-        foreach (var invoice in purchases.OrderBy(invoice => DateOf(invoice) ?? DateOnly.MaxValue)
-                     .ThenBy(invoice => NumberOrder(invoice.Identity.Number)).ThenBy(invoice => invoice.Identity.Number, StringComparer.Ordinal))
-        {
-            var held = codes.Match(invoice);
-            if (held.Count == 0 && codes.Vouchers(invoice).Count == 0)
-            {
-                if (codes.Covers(DateOf(invoice))) missing.Add(invoice);
-                continue;
-            }
-            var date = DateOf(invoice) ?? default;
-            foreach (var line in invoice.Lines)
-            {
-                if (held.GetValueOrDefault(line.LineId) is not { } heldLine)
-                {
-                    if (line.Quantity > 0) unpaired.Add($"HĐ {invoice.Identity.Number}: {line.Name.Trim()} ({line.Unit.Trim()})");
-                    continue;
-                }
-                var item = byCode.GetValueOrDefault(heldLine.Code) ?? new ItemCatalogEntry(heldLine.Code, heldLine.Name, heldLine.Unit);
-                var matched = ByName(catalog, line);
-                var entry = ReferenceEntry(line, heldLine);
-                lines.Add(new(invoice.InvoiceId, line.LineId, invoice.Identity.Number, date, line.Name, line.Unit, line.Quantity!.Value,
-                    line.UnitPrice, matched?.Code, item.Code, EnteredName(line, matched, item), entry.Unit, entry.Quantity, entry.UnitPrice,
-                    entry.StockQuantity, StockAllocationKind.Reference));
-            }
-        }
-        return new(lines, missing, unpaired);
-    }
-
-    // MISA shows the code's own name once it is chosen; the tool reads it back against the line's name.
-    private static string EnteredName(InvoiceLine line, ItemCatalogEntry? matched, ItemCatalogEntry item)
-        => item.Name.Trim().Length == 0 || matched is not null && string.Equals(matched.Code, item.Code, StringComparison.OrdinalIgnoreCase)
-            || ItemCatalogStore.SameItemName(line.Name, item.Name) ? line.Name : item.Name;
-
-    private static ItemCatalogEntry? ByName(ItemCatalogStore catalog, InvoiceLine line)
-    {
-        try { return catalog.Find(line.Name, line.Unit, allowKgToTon: true); }
-        catch (AutomationException) { return null; }
     }
 
     /// <summary>Date the voucher is posted in MISA, which is what its stock follows.</summary>

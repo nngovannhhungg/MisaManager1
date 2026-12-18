@@ -19,7 +19,11 @@ public sealed record ReferenceVoucher(bool Purchase, string Voucher, string TaxC
         .Select(ReferenceCodes.NumberKey).Where(number => number.Length > 0)];
 }
 
-public sealed record ReferenceVoucherFile(int SchemaVersion, DateTimeOffset UpdatedAt, string? Source, IReadOnlyList<ReferenceVoucher> Vouchers);
+/// <summary>An item of the reference MISA data: its code, name and main unit there.</summary>
+public sealed record ReferenceItem(string Code, string Name, string Unit);
+
+public sealed record ReferenceVoucherFile(int SchemaVersion, DateTimeOffset UpdatedAt, string? Source, IReadOnlyList<ReferenceVoucher> Vouchers,
+    IReadOnlyList<ReferenceItem>? Items = null);
 
 /// <summary>
 /// The vouchers of a finished MISA data file of the company (<c>reference-vouchers.json</c>). While it holds data, sales and
@@ -31,6 +35,7 @@ public sealed class ReferenceVoucherStore
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = false };
     private readonly object gate = new();
     private IReadOnlyList<ReferenceVoucher> vouchers = [];
+    private IReadOnlyList<ReferenceItem> items = [];
 
     public ReferenceVoucherStore(string path)
     {
@@ -40,6 +45,7 @@ public sealed class ReferenceVoucherStore
             ?? throw new InvalidDataException("Dữ liệu MISA mẫu bị hỏng: " + FilePath);
         Source = file.Source;
         vouchers = file.Vouchers ?? [];
+        items = file.Items ?? [];
     }
 
     public string FilePath { get; }
@@ -48,22 +54,25 @@ public sealed class ReferenceVoucherStore
     public event EventHandler? Changed;
 
     public IReadOnlyList<ReferenceVoucher> Snapshot() { lock (gate) return vouchers; }
+    /// <summary>Items of the reference data: tell whether a code means the same goods in the loaded catalog.</summary>
+    public IReadOnlyList<ReferenceItem> Items { get { lock (gate) return items; } }
 
     /// <summary>A data file is the whole company, so it replaces the previous one.</summary>
-    public void Replace(IReadOnlyList<ReferenceVoucher> next, string sourceFile) => Update(next, sourceFile);
+    public void Replace(IReadOnlyList<ReferenceVoucher> next, IReadOnlyList<ReferenceItem> nextItems, string sourceFile)
+        => Update(next, nextItems, sourceFile);
 
-    public void Clear() => Update([], null);
+    public void Clear() => Update([], [], null);
 
-    private void Update(IReadOnlyList<ReferenceVoucher> next, string? source)
+    private void Update(IReadOnlyList<ReferenceVoucher> next, IReadOnlyList<ReferenceItem> nextItems, string? source)
     {
         lock (gate)
         {
-            var (oldVouchers, oldSource) = (vouchers, Source);
-            (vouchers, Source) = (next, source);
+            var (oldVouchers, oldItems, oldSource) = (vouchers, items, Source);
+            (vouchers, items, Source) = (next, nextItems, source);
             try { SaveLocked(); }
             catch
             {
-                (vouchers, Source) = (oldVouchers, oldSource);
+                (vouchers, items, Source) = (oldVouchers, oldItems, oldSource);
                 throw;
             }
         }
@@ -78,7 +87,7 @@ public sealed class ReferenceVoucherStore
         {
             using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
             {
-                JsonSerializer.Serialize(stream, new ReferenceVoucherFile(1, DateTimeOffset.UtcNow, Source, vouchers), Json);
+                JsonSerializer.Serialize(stream, new ReferenceVoucherFile(1, DateTimeOffset.UtcNow, Source, vouchers, items), Json);
                 stream.Flush(flushToDisk: true);
             }
             StateFiles.Commit(temporary, FilePath);
@@ -180,4 +189,150 @@ public sealed class ReferenceCodes
 
     private static bool SameAmount(InvoiceLine line, ReferenceLine reference)
         => reference.Quantity > 0 && line.AmountBeforeTax is { } amount && Math.Abs(amount - reference.Amount) <= 1;
+}
+
+/// <param name="Lines">
+/// Lines entered as the reference data holds them (<see cref="StockAllocationKind.Reference"/>; <c>NewItem</c> when the loaded
+/// catalog has no such goods, so the code is left empty for the tool's new-code step) and sales lines MISA's voucher does not
+/// hold (<see cref="StockAllocationKind.Skipped"/>, left out).
+/// </param>
+/// <param name="Missing">Invoices dated within the reference data that it does not hold.</param>
+/// <param name="Unpaired">Purchase lines of referenced invoices without a line of the same quantity there (the tool picks their code).</param>
+/// <param name="Codes">Catalog code each reference code used here stands for; null when the catalog lacks those goods (new-code step).</param>
+public sealed record ReferencePlan(IReadOnlyList<StockLineAssignment> Lines, IReadOnlyList<InvoiceDocument> Missing,
+    IReadOnlyList<string> Unpaired, IReadOnlyDictionary<string, string?> Codes)
+{
+    public IReadOnlyList<StockLineAssignment> Dropped => [.. Lines.Where(line => line.Kind == StockAllocationKind.Skipped)];
+    public int NewItems => Lines.Count(line => line.NewItem);
+    /// <summary>Reference codes the catalog lacks; their lines go to the new-code step.</summary>
+    public IReadOnlyList<string> NewCodes => [.. Codes.Where(pair => pair.Value is null).Select(pair => pair.Key).Order(ItemCatalogStore.CodeOrder)];
+    /// <summary>Reference codes whose goods carry another code in the catalog (same name), e.g. HH_350 = "CM GOLD 21.10.10".</summary>
+    public IReadOnlyList<(string Reference, string Catalog)> Renamed => [.. Codes
+        .Where(pair => pair.Value is not null && !string.Equals(pair.Key, pair.Value, StringComparison.OrdinalIgnoreCase))
+        .Select(pair => (pair.Key, pair.Value!)).OrderBy(pair => pair.Key, ItemCatalogStore.CodeOrder)];
+}
+
+/// <summary>
+/// Gives each invoice line the code of the same line in the reference MISA data instead of choosing one (no stock balancing:
+/// the reference wins). The rest of the tool reads the result from the coded workbook's "Mã hàng" column.
+/// </summary>
+public static class ReferenceCoding
+{
+    /// <summary>
+    /// Catalog code of each reference code: the same code when the catalog holds the same goods under it, otherwise the catalog
+    /// code with the reference item's name (the code was changed in one of the two), otherwise null (the tool creates a new code).
+    /// Without reference item names only the code is checked.
+    /// </summary>
+    public static IReadOnlyDictionary<string, string?> Resolve(ItemCatalogStore catalog, IReadOnlyList<ReferenceItem> items,
+        IEnumerable<string> codes)
+    {
+        var byCode = Catalog(catalog);
+        var names = items.GroupBy(item => item.Code, StringComparer.OrdinalIgnoreCase).ToDictionary(group => group.Key, group => group.First(),
+            StringComparer.OrdinalIgnoreCase);
+        var result = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var code in codes.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            var own = names.GetValueOrDefault(code);
+            if (byCode.GetValueOrDefault(code) is { } same && (own is null || ItemCatalogStore.SameItemName(same.Name, own.Name)))
+                result[code] = same.Code;
+            else if (own is not null && Find(catalog, own.Name, own.Unit) is { } found && ItemCatalogStore.SameItemName(found.Name, own.Name))
+                result[code] = found.Code;
+            else result[code] = null;
+        }
+        return result;
+    }
+
+    public static ReferencePlan Plan(ItemCatalogStore catalog, IEnumerable<InvoiceDocument> invoices, IReadOnlyList<ReferenceVoucher> reference,
+        bool purchase, IReadOnlyList<ReferenceItem>? items = null)
+    {
+        var codes = new ReferenceCodes(reference, purchase);
+        var byCode = Catalog(catalog);
+        var resolved = Resolve(catalog, items ?? [], reference.Where(voucher => voucher.Purchase == purchase)
+            .SelectMany(voucher => voucher.Lines).Select(line => line.Code));
+        var names = (items ?? []).GroupBy(item => item.Code, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.First().Name, StringComparer.OrdinalIgnoreCase);
+        var used = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        var lines = new List<StockLineAssignment>();
+        var missing = new List<InvoiceDocument>();
+        var unpaired = new List<string>();
+        // Entry order, so a voucher entered for "1550+1889" goes to the earlier invoice.
+        foreach (var invoice in invoices.OrderBy(invoice => StockBalancer.DateOf(invoice) ?? DateOnly.MaxValue)
+                     .ThenBy(invoice => long.TryParse(invoice.Identity.Number, out var number) ? number : long.MaxValue)
+                     .ThenBy(invoice => invoice.Identity.Number, StringComparer.Ordinal))
+        {
+            var held = codes.Match(invoice);
+            if (held.Count == 0 && codes.Vouchers(invoice).Count == 0)
+            {
+                if (codes.Covers(StockBalancer.DateOf(invoice))) missing.Add(invoice);
+                continue;
+            }
+            var date = StockBalancer.DateOf(invoice) ?? default;
+            foreach (var line in invoice.Lines)
+            {
+                var quantity = line.Quantity ?? 0;
+                if (held.GetValueOrDefault(line.LineId) is not { } heldLine)
+                {
+                    if (quantity <= 0) continue;
+                    // A purchase line stays (its invoice total must still add up); a sales line MISA's voucher lacks is left out,
+                    // e.g. 1889 whose lines MISA holds once in "1550+1889".
+                    if (purchase) unpaired.Add($"HĐ {invoice.Identity.Number}: {line.Name.Trim()} ({line.Unit.Trim()})");
+                    else lines.Add(new(invoice.InvoiceId, line.LineId, invoice.Identity.Number, date, line.Name, line.Unit, quantity,
+                        line.UnitPrice, null, null, line.Name, line.Unit, 0, null, 0, StockAllocationKind.Skipped));
+                    continue;
+                }
+                var matched = Find(catalog, line.Name, line.Unit);
+                var target = resolved.GetValueOrDefault(heldLine.Code);
+                used[heldLine.Code] = target;
+                if (target is null || byCode.GetValueOrDefault(target) is not { } item)
+                {
+                    // New-code step: no code, and MISA's name for the goods so the code the tool creates (or created on purchase) is found.
+                    var misaName = names.GetValueOrDefault(heldLine.Code) ?? heldLine.Name;
+                    var name = misaName.Trim().Length == 0 || ItemCatalogStore.SameItemName(line.Name, misaName) ? line.Name : misaName;
+                    lines.Add(new(invoice.InvoiceId, line.LineId, invoice.Identity.Number, date, line.Name, line.Unit, quantity, line.UnitPrice,
+                        matched?.Code, heldLine.Code, name, line.Unit, quantity, line.UnitPrice, heldLine.StockQuantity,
+                        StockAllocationKind.Reference, NewItem: true));
+                    continue;
+                }
+                var (unit, entered, price) = Entered(line, heldLine, item);
+                lines.Add(new(invoice.InvoiceId, line.LineId, invoice.Identity.Number, date, line.Name, line.Unit, quantity, line.UnitPrice,
+                    matched?.Code, item.Code, EnteredName(line, matched, item), unit, entered, price, heldLine.StockQuantity,
+                    StockAllocationKind.Reference));
+            }
+        }
+        return new(lines, missing, unpaired, used);
+    }
+
+    /// <summary>
+    /// The invoice's own unit and price when MISA kept them, otherwise MISA's unit, quantity and price (250 kg as 0,25 Tấn). A unit
+    /// the catalog registers with a wrong kg/tấn ratio is entered in the main unit instead, as stock balancing does.
+    /// </summary>
+    private static (string Unit, decimal Quantity, decimal? UnitPrice) Entered(InvoiceLine line, ReferenceLine held, ItemCatalogEntry item)
+    {
+        var result = ItemCatalogStore.NameKey(line.Unit) == ItemCatalogStore.NameKey(held.Unit) && line.Quantity == held.Quantity
+            ? (line.Unit, held.Quantity, line.UnitPrice)
+            : (held.Unit, held.Quantity, held.UnitPrice != 0 ? held.UnitPrice
+                : line.AmountBeforeTax is { } amount ? decimal.Round(amount / held.Quantity, 4) : line.UnitPrice);
+        if (StockUnits.WrongWeightRate(item) && ItemCatalogStore.NameKey(result.Item1) == ItemCatalogStore.NameKey(item.ConversionUnit)
+            && StockBalancer.Entered(line with { Unit = result.Item1, Quantity = result.Item2, UnitPrice = result.Item3 }, item) is { } main)
+            result = main;
+        return (result.Item1, Plain(result.Item2), result.Item3 is { } value ? Plain(value) : null);
+    }
+
+    /// <summary>The value without trailing zeros (0.25000000000 → 0.25).</summary>
+    public static decimal Plain(decimal value) => value / 1.0000000000000000000000000000m;
+
+    // MISA shows the code's own name once it is chosen and the tool reads it back against the line's name.
+    private static string EnteredName(InvoiceLine line, ItemCatalogEntry? matched, ItemCatalogEntry item)
+        => item.Name.Trim().Length == 0 || matched is not null && string.Equals(matched.Code, item.Code, StringComparison.OrdinalIgnoreCase)
+            || ItemCatalogStore.SameItemName(line.Name, item.Name) ? line.Name : item.Name;
+
+    private static Dictionary<string, ItemCatalogEntry> Catalog(ItemCatalogStore catalog)
+        => catalog.Snapshot().GroupBy(item => item.Code, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
+
+    private static ItemCatalogEntry? Find(ItemCatalogStore catalog, string name, string unit)
+    {
+        try { return catalog.Find(name, unit, allowKgToTon: true); }
+        catch (AutomationException) { return null; }
+    }
 }

@@ -26,15 +26,16 @@ public static class StockBalanceWorkbook
         => WriteLines(source, imported, plan.Sales, path, "bán ra");
 
     /// <summary>
-    /// Copies the purchase sheet with the codes of the reference MISA data (<see cref="StockBalancer.ReferencePurchases"/>) in
-    /// "Mã hàng". Goods invoices of its period it does not hold get "Dịch vụ" in "Phân loại", so the tool leaves them out as
-    /// MISA did; false when the sheet has no "Phân loại" column to mark them in.
+    /// Copies the sheet with the codes of the reference MISA data (<see cref="ReferenceCoding"/>) in "Mã hàng"; sales lines its
+    /// vouchers lack are left out. Purchase goods invoices of its period it does not hold get "Dịch vụ" in "Phân loại", so the
+    /// tool leaves them out as MISA did; Marked is false when the sheet has no "Phân loại" column to mark them in.
     /// </summary>
-    public static (int Coded, bool Marked) WritePurchases(WorkbookData source, ImportResult imported, ReferencePurchasePlan plan, string path)
+    public static (int Coded, bool Marked) WriteReference(WorkbookData source, ImportResult imported, ReferencePlan plan, string path,
+        bool purchase)
     {
-        var services = plan.Missing.Select(invoice => invoice.InvoiceId).ToHashSet(StringComparer.Ordinal);
+        var services = purchase ? plan.Missing.Select(invoice => invoice.InvoiceId).ToHashSet(StringComparer.Ordinal) : [];
         var marked = services.Count == 0 || imported.Invoices.SelectMany(invoice => invoice.Lines).Any(line => line.Cells.ContainsKey("itemNature"));
-        return (WriteLines(source, imported, plan.Lines, path, "mua vào", services), marked);
+        return (WriteLines(source, imported, plan.Lines, path, purchase ? "mua vào" : "bán ra", services), marked);
     }
 
     public const string NotInReference = "không có trong dữ liệu MISA mẫu";
@@ -146,7 +147,9 @@ public static class StockBalanceWorkbook
         ]);
     }
 
-    public static string Note(StockLineAssignment line) => line.NewItem && line.Kind is not StockAllocationKind.Shortage
+    public static string Note(StockLineAssignment line) => line.NewItem && line.Kind is StockAllocationKind.Reference
+        ? $"Mã {line.Code} của dữ liệu MISA mẫu chưa có trong danh mục: để trống mã, tool tạo mã mới cho '{line.Name}'"
+        : line.NewItem && line.Kind is not StockAllocationKind.Shortage
         ? $"Hàng mua vào chưa có mã: dùng tồn {line.Code} '{line.Name}' (mã tool tạo khi nhập mua vào)"
         : line.Kind switch
     {

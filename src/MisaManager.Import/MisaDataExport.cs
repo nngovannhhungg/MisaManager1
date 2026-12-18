@@ -6,9 +6,6 @@ using MisaManager.Core;
 
 namespace MisaManager.Import;
 
-/// <summary>Code, name and main unit of an item in a MISA data file.</summary>
-public sealed record MisaExportItem(string Code, string Name, string Unit);
-
 /// <summary>
 /// Reads MISA's "Xuất khẩu dữ liệu" file (DataSetImportExport XML, or the zip holding it): the sales vouchers (SAVoucher/
 /// SAVoucherDetail) and purchase vouchers (PUVoucher/PUInvoice/PUVoucherDetail) with the item code, unit and quantity of every
@@ -21,7 +18,7 @@ public static class MisaDataExport
         "Unit", "InventoryItem", "SAVoucher", "SAVoucherDetail", "PUVoucher", "PUInvoice", "PUVoucherDetail"
     };
 
-    public static (IReadOnlyList<ReferenceVoucher> Vouchers, IReadOnlyList<MisaExportItem> Items) Read(string path,
+    public static (IReadOnlyList<ReferenceVoucher> Vouchers, IReadOnlyList<ReferenceItem> Items) Read(string path,
         CancellationToken token = default)
     {
         if (!string.Equals(Path.GetExtension(path), ".zip", StringComparison.OrdinalIgnoreCase))
@@ -37,7 +34,7 @@ public static class MisaDataExport
         return Read(stream, token);
     }
 
-    public static (IReadOnlyList<ReferenceVoucher> Vouchers, IReadOnlyList<MisaExportItem> Items) Read(Stream stream,
+    public static (IReadOnlyList<ReferenceVoucher> Vouchers, IReadOnlyList<ReferenceItem> Items) Read(Stream stream,
         CancellationToken token = default)
     {
         var rows = Tables.ToDictionary(table => table, _ => new List<Dictionary<string, string>>(), StringComparer.Ordinal);
@@ -61,8 +58,9 @@ public static class MisaDataExport
             }
         }
         string Get(Dictionary<string, string> row, string field) => row.TryGetValue(field, out var value) ? value.Trim() : "";
+        // MISA writes "250.00000000"; trailing zeros would carry into converted quantities the importer then rejects.
         decimal Number(Dictionary<string, string> row, string field)
-            => decimal.TryParse(Get(row, field), NumberStyles.Number, CultureInfo.InvariantCulture, out var value) ? value : 0;
+            => decimal.TryParse(Get(row, field), NumberStyles.Number, CultureInfo.InvariantCulture, out var value) ? ReferenceCoding.Plain(value) : 0;
         DateOnly? Date(Dictionary<string, string> row, params string[] fields)
         {
             foreach (var field in fields)
@@ -113,7 +111,7 @@ public static class MisaDataExport
         }
         if (rows["SAVoucher"].Count == 0 && rows["PUVoucher"].Count == 0)
             throw new InvalidDataException("File dữ liệu xuất khẩu MISA không có chứng từ bán hàng hay mua hàng nào.");
-        var catalog = items.Values.Select(item => new MisaExportItem(Get(item, "InventoryItemCode"), Get(item, "InventoryItemName"),
+        var catalog = items.Values.Select(item => new ReferenceItem(Get(item, "InventoryItemCode"), Get(item, "InventoryItemName"),
                 Unit(Get(item, "UnitID"))))
             .Where(item => item.Code.Length > 0).ToArray();
         return ([.. vouchers.OrderBy(voucher => voucher.Date).ThenBy(voucher => voucher.Purchase)], catalog);
