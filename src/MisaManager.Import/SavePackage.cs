@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace MisaManager.Import;
 
@@ -7,6 +8,7 @@ namespace MisaManager.Import;
 public sealed record SaveFiles(string? ItemCatalog = null, string? ItemGroups = null, string? Customers = null, string? Suppliers = null,
     string? OpeningStock = null, string? Reference = null, string? Purchases = null, string? Sales = null)
 {
+    [JsonIgnore]
     public IEnumerable<string> Names => new[] { ItemCatalog, ItemGroups, Customers, Suppliers, OpeningStock, Reference, Purchases, Sales }
         .OfType<string>().Where(name => name.Length > 0);
 }
