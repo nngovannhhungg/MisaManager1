@@ -149,6 +149,23 @@ public sealed class NativeDispatcher : IDisposable
         return $" [{file}{name}]";
     }
 
+    /// <summary>
+    /// Waits (reading nothing) until an abandoned in-flight call has returned and new calls are accepted again, e.g. the
+    /// failure UI capture cut off after 8 s while it still walks MISA's tree. False when it is still blocked after
+    /// <paramref name="timeout"/> or the owner is stopping.
+    /// </summary>
+    public async Task<bool> WaitAvailableAsync(TimeSpan timeout, CancellationToken token = default)
+    {
+        var deadline = System.Diagnostics.Stopwatch.GetTimestamp() + (long)(timeout.TotalSeconds * System.Diagnostics.Stopwatch.Frequency);
+        while (true)
+        {
+            if (Volatile.Read(ref stopping) != 0) return false;
+            if (Volatile.Read(ref unavailable) == 0) return true;
+            if (System.Diagnostics.Stopwatch.GetTimestamp() >= deadline) return false;
+            await Task.Delay(100, token);
+        }
+    }
+
     public NativeDispatcherMetrics Metrics
     {
         get

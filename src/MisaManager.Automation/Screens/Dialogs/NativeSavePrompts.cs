@@ -10,6 +10,9 @@ public sealed partial class NativeInputService
     public Task<nint> BoundScopeHandleAsync(CancellationToken token)
         => dispatcher.RunAsync(() => root is null ? nint.Zero : (nint)root.Properties.NativeWindowHandle.ValueOrDefault, token);
 
+    /// <summary>True once MISA accepts native calls again (see <see cref="NativeDispatcher.WaitAvailableAsync"/>).</summary>
+    public Task<bool> WaitNativeOwnerAsync(TimeSpan timeout, CancellationToken token) => dispatcher.WaitAvailableAsync(timeout, token);
+
     /// <summary>
     /// Waits up to <paramref name="waitMilliseconds"/> for MISA's save prompt
     /// "Ký hiệu hóa đơn &lt;..&gt;, Số hóa đơn &lt;..&gt; đã tồn tại. Bạn có muốn chương trình tự động tăng số hóa đơn không?"
