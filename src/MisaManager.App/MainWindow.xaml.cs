@@ -159,6 +159,7 @@ public partial class MainWindow : Window
                 workflow.SetPurchaseCostMode(fuelCostMode);
                 RefreshChecked();
             }
+            if (TakePendingSave() is { } pendingSave) await ApplySaveAsync(pendingSave);
             _ = UpdatePrompt.CheckAsync(this, ((App)Application.Current).Services.Updates, interactive: false, status => StatusLabel.Text = status,
                 workflow.ReleaseCheckpointForUpdateAsync);
         }
@@ -707,7 +708,7 @@ public partial class MainWindow : Window
                 details.Add($"{plan.NewItems:N0} dòng có hàng chưa có trong danh mục (mã mẫu {string.Join(", ", plan.NewCodes)}): để trống mã, "
                     + "tool tạo mã mới (cần bật ••• → Tự thêm mã hàng mới vào MISA).");
             if (plan.Dropped.Count > 0)
-                details.Add($"Bỏ {plan.Dropped.Count:N0} dòng bán ra mà chứng từ MISA mẫu không có (ví dụ hóa đơn đã gộp \"1550+1889\"): HĐ "
+                details.Add($"Bỏ {plan.Dropped.Count:N0} dòng số lượng 0 hoặc dòng bán ra mà chứng từ MISA mẫu không có (ví dụ hóa đơn đã gộp \"1550+1889\"): HĐ "
                     + Numbers(plan.Dropped.Select(line => line.InvoiceNumber)));
             if (plan.Missing.Count > 0)
                 details.Add(purchase
@@ -722,7 +723,7 @@ public partial class MainWindow : Window
             StatusLabel.ToolTip = string.Join("\n", details);
             return $"đã lấy mã hàng theo dữ liệu MISA mẫu cho {count:N0} dòng ({Path.GetFileName(coded)})"
                 + (plan.NewItems > 0 ? $" · {plan.NewItems:N0} dòng tạo mã mới" : "")
-                + (plan.Dropped.Count > 0 ? $" · bỏ {plan.Dropped.Count:N0} dòng mẫu không có" : "")
+                + (plan.Dropped.Count > 0 ? $" · bỏ {plan.Dropped.Count:N0} dòng (số lượng 0 hoặc mẫu không có)" : "")
                 + (plan.Missing.Count > 0 ? $" · {plan.Missing.Count:N0} hóa đơn không có trong mẫu" + (purchase && marked ? " được đánh dấu Dịch vụ" : "") : "")
                 + (plan.Unpaired.Count > 0 ? $" · {plan.Unpaired.Count:N0} dòng tool tự chọn mã" : "") + " (rê chuột để xem chi tiết)";
         }

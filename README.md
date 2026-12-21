@@ -282,6 +282,19 @@ lệch thì theo dòng cùng số lượng; mỗi dòng mẫu chỉ dùng một 
 - Mua vào: hóa đơn hàng hóa nằm trong khoảng ngày của dữ liệu mẫu mà không có trong đó được ghi **Dịch vụ** ở cột Phân loại.
 - **••• → Bỏ dữ liệu MISA mẫu** quay lại cách tự chọn mã và tự cân đối tồn kho.
 
+### Nạp save (chạy từ đầu)
+
+**••• → Nạp save 21/12/2026 (chạy từ đầu)…** nạp một bộ save: file zip `MisaManager save 21-12-2026.zip` gồm `save.json` và các
+file (danh mục mã hàng, nhóm VTHH, khách hàng, nhà cung cấp, tồn kho đầu kỳ, dữ liệu MISA mẫu, hóa đơn mua vào, bán ra). Tool tìm
+bản đã giữ trong thư mục dữ liệu (`saves`), rồi trong Downloads/Desktop/Documents, không có thì hỏi file; bản tìm được được giữ lại.
+Save chỉ phát riêng cho người dùng, **không đưa vào repo hay MSI** (repo công khai, file có dữ liệu khách hàng).
+
+Sau khi xác nhận (save của công ty khác thì tool chuyển công ty, mở lại rồi tự nạp tiếp): xóa lịch sử nhập (mọi công ty) và danh sách
+đã ghi sổ để chạy từ đầu, thay các danh mục, tồn đầu kỳ và dữ liệu MISA mẫu, bật Tự thêm mã hàng/khách hàng, đặt mã dùng khi trùng
+tên theo mã MISA mẫu dùng nhiều nhất, rồi mở hóa đơn mua vào và bán ra (lấy mã theo dữ liệu mẫu) và tick sẵn mọi hóa đơn. Người dùng
+bấm **Thêm vào MISA** ở Mua hàng, xong chuyển sang Bán hàng và bấm lại. Dòng số lượng 0, thành tiền 0 của hóa đơn có trong mẫu bị bỏ
+(không đổi tồn hay tiền nhưng chặn cả hóa đơn).
+
 Riêng **Lá Việt**, hộp "Tổng tiền thuế GTGT … chênh lệch … Bạn có muốn chương trình tự điều chỉnh …?" khi Cất luôn được
 trả lời **Không** (giữ tiền thuế theo hóa đơn); công ty khác vẫn trả lời Có khi chênh lệch không quá 2 đồng.
 

@@ -178,6 +178,9 @@
               ToolTip="Chạy tiếp các hóa đơn đã tick còn lại"/>
       <Button x:Name="MoreButton" Grid.Column="3" Style="{StaticResource IconButton}" Content="•••" AutomationProperties.Name="Thao tác khác" Margin="4,0,0,0" Click="More_Click" ToolTip="Thao tác khác">
         <Button.ContextMenu><ContextMenu>
+          <MenuItem x:Name="LoadSaveItem" Header="Nạp save 21/12/2026 (chạy từ đầu)…" Click="LoadSave_Click" IsEnabled="{Binding CanEditSource}"
+                    ToolTip="Nạp một lần mọi file của bộ save 21/12/2026 (MisaManager save 21-12-2026.zip): danh mục mã hàng, nhóm VTHH, khách hàng, nhà cung cấp, tồn kho đầu kỳ, dữ liệu MISA mẫu, hóa đơn mua vào và bán ra; bật tự thêm mã hàng, chọn mã trùng tên theo MISA mẫu, xóa lịch sử để chạy từ đầu và tick sẵn mọi hóa đơn. Sau đó chỉ cần bấm Thêm vào MISA"/>
+          <Separator/>
           <MenuItem x:Name="OpenInvoicesItem" Header="Mở Excel hóa đơn…" Click="ChooseWorkbook_Click" IsEnabled="{Binding CanEditSource}"
                     ToolTip="Chọn file Excel hóa đơn, rồi file danh sách bán hàng đã ghi sổ xuất từ MISA: danh sách chỉ hiện hóa đơn chưa nhập"/>
           <MenuItem x:Name="FuelCostMenuItem" Header="Gán CPBH.XANG cho hóa đơn xăng…" Click="FuelCost_Click" IsEnabled="{Binding CanEditSource}"

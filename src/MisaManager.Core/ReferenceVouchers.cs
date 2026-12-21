@@ -194,7 +194,7 @@ public sealed class ReferenceCodes
 /// <param name="Lines">
 /// Lines entered as the reference data holds them (<see cref="StockAllocationKind.Reference"/>; <c>NewItem</c> when the loaded
 /// catalog has no such goods, so the code is left empty for the tool's new-code step) and sales lines MISA's voucher does not
-/// hold (<see cref="StockAllocationKind.Skipped"/>, left out).
+/// hold or of 0 quantity and amount (<see cref="StockAllocationKind.Skipped"/>, left out).
 /// </param>
 /// <param name="Missing">Invoices dated within the reference data that it does not hold.</param>
 /// <param name="Unpaired">Purchase lines of referenced invoices without a line of the same quantity there (the tool picks their code).</param>
@@ -218,6 +218,27 @@ public sealed record ReferencePlan(IReadOnlyList<StockLineAssignment> Lines, IRe
 /// </summary>
 public static class ReferenceCoding
 {
+    /// <summary>
+    /// "Chọn mã dùng khi trùng tên" taken from the reference data: in each set of catalog codes sharing a name and unit, the code
+    /// MISA used on most reference lines. Sets it never used keep the default (smallest code), so they are left out.
+    /// </summary>
+    public static IReadOnlySet<string> PreferredCodes(ItemCatalogStore catalog, IReadOnlyList<ReferenceVoucher> reference,
+        IReadOnlyList<ReferenceItem> items)
+    {
+        var lines = reference.SelectMany(voucher => voucher.Lines).ToArray();
+        var resolved = Resolve(catalog, items, lines.Select(line => line.Code));
+        var uses = lines.Select(line => resolved.GetValueOrDefault(line.Code)).OfType<string>()
+            .GroupBy(code => code, StringComparer.OrdinalIgnoreCase).ToDictionary(group => group.Key, group => group.Count(), StringComparer.OrdinalIgnoreCase);
+        var chosen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var group in CatalogAudit.DuplicateGroups(catalog.Snapshot()))
+        {
+            var best = group.Where(item => uses.ContainsKey(item.Code))
+                .OrderByDescending(item => uses[item.Code]).ThenBy(item => item.Code, ItemCatalogStore.CodeOrder).FirstOrDefault();
+            if (best is not null) chosen.Add(best.Code);
+        }
+        return chosen;
+    }
+
     /// <summary>
     /// Catalog code of each reference code: the same code when the catalog holds the same goods under it, otherwise the catalog
     /// code with the reference item's name (the code was changed in one of the two), otherwise null (the tool creates a new code).
@@ -270,6 +291,13 @@ public static class ReferenceCoding
             foreach (var line in invoice.Lines)
             {
                 var quantity = line.Quantity ?? 0;
+                // A line of 0 quantity and 0 amount (HĐ 199) blocks the invoice yet changes neither stock nor totals: left out.
+                if (line.Quantity == 0 && (line.AmountBeforeTax ?? 0) == 0 && (line.TaxAmount ?? 0) == 0)
+                {
+                    lines.Add(new(invoice.InvoiceId, line.LineId, invoice.Identity.Number, date, line.Name, line.Unit, 0, line.UnitPrice,
+                        null, null, line.Name, line.Unit, 0, null, 0, StockAllocationKind.Skipped));
+                    continue;
+                }
                 if (held.GetValueOrDefault(line.LineId) is not { } heldLine)
                 {
                     if (quantity <= 0) continue;
