@@ -119,6 +119,8 @@ public sealed record Scenario
     public int QuantityDecimals { get; init; } = -1;
     /// <summary>Extra suppliers (found by MST) on top of the built-in ones.</summary>
     public IReadOnlyList<Customer> AdditionalSuppliers { get; init; } = [];
+    /// <summary>Extra customers on top of the built-in ones, e.g. a namesake with another MST (report 0.2.266, HĐ 19).</summary>
+    public IReadOnlyList<Customer> AdditionalCustomers { get; init; } = [];
     /// <summary>
     /// After the detail tab first switches to "Thuế", grid cells answer UIA with "element not available" this long
     /// (report 0.2.159, HĐ 82: RECONCILIATION_PENDING "Native element disappeared during readback").
@@ -226,7 +228,8 @@ public sealed record Scenario
             ExistingVouchers = scenario.ExistingVouchers ?? [],
             TakenItemCodes = scenario.TakenItemCodes ?? [],
             AdditionalItems = scenario.AdditionalItems ?? [],
-            AdditionalSuppliers = scenario.AdditionalSuppliers ?? []
+            AdditionalSuppliers = scenario.AdditionalSuppliers ?? [],
+            AdditionalCustomers = scenario.AdditionalCustomers ?? []
         };
     }
 }

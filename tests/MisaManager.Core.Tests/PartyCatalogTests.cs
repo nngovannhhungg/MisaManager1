@@ -158,6 +158,24 @@ public sealed class PartyCatalogTests : IDisposable
         Assert.Equal("NVA2", store.FindCode("NGUYỄN VĂN AN", "222")?.Code);
     }
 
+    // Report 0.2.266, HĐ 19: a buyer identified by CCCD shared her name with a listed customer holding another MST. Picking
+    // that customer made MISA fill the other MST, so the reconciliation failed; a different listed MST is a different party.
+    [Fact]
+    public void SameNameWithAnotherTaxCodeIsADifferentParty()
+    {
+        var store = Store();
+        store.Replace(PartyRole.Customer, [new("MAU", "NGUYỄN THỊ MẪU", "3300999111"),
+            new("KBNN", "KHO BẠC NHÀ NƯỚC PHÚ LỘC", "3300498416")], "Khach_hang.xlsx");
+
+        Assert.Null(store.FindCode("NGUYỄN THỊ MẪU", "046199000123"));
+        Assert.Null(store.FindCode("Nguyễn Thị Mẫu (046199000123)", "046199000123"));
+        Assert.Equal("MAU", store.FindCode("NGUYỄN THỊ MẪU", "3300999111")?.Code);
+        Assert.Equal("MAU", store.FindCode("NGUYỄN THỊ MẪU")?.Code);
+        // A branch MST is still its company.
+        Assert.Equal(("KBNN", "trùng tên"), (store.FindCode("KHO BẠC NHÀ NƯỚC PHÚ LỘC", "3300498416-003")?.Code,
+            store.FindCode("KHO BẠC NHÀ NƯỚC PHÚ LỘC", "3300498416-003")?.Method));
+    }
+
     [Fact]
     public void ReplaceKeepsTheOtherListAndPersists()
     {

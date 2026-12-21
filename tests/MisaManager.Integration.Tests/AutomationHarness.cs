@@ -14,7 +14,9 @@ public sealed class AutomationHarness : IAsyncDisposable
         var profilePath = Path.Combine(AppContext.BaseDirectory, "profiles", "misa-sme2023-r20.json");
         Profile = WorkflowProfile.Load(profilePath);
         PurchaseProfile = WorkflowProfile.Load(profilePath, VoucherKind.Purchase);
-        Input = new NativeInputService();
+        // One native owner for input and failure capture, as in AppServices.
+        Owner = new NativeDispatcher();
+        Input = new NativeInputService(Owner);
         Catalog = new ItemCatalogStore(Path.Combine(root, "item-catalog.json"));
         if (catalog is not null) Catalog.Import(catalog, Path.Combine(root, "catalog.xlsx"));
         Parties = new PartyCatalogStore(Path.Combine(root, "party-catalog.json"));
@@ -29,6 +31,7 @@ public sealed class AutomationHarness : IAsyncDisposable
 
     public WorkflowProfile Profile { get; }
     public WorkflowProfile PurchaseProfile { get; }
+    public NativeDispatcher Owner { get; }
     public NativeInputService Input { get; }
     public ItemCatalogStore Catalog { get; }
     public PartyCatalogStore Parties { get; }
@@ -59,5 +62,9 @@ public sealed class AutomationHarness : IAsyncDisposable
             WorkflowStatus.AwaitingSave, 20, token, allowKgToTon: true);
     }
 
-    public ValueTask DisposeAsync() => Input.DisposeAsync();
+    public async ValueTask DisposeAsync()
+    {
+        await Input.DisposeAsync();
+        Owner.Dispose();
+    }
 }

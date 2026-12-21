@@ -22,7 +22,8 @@ public sealed class FakeStore(Scenario scenario, string? statePath)
         new("KHAC", "KHÁC", "", ""),
         new("KL", "Khách lẻ", "", ""),
         new("LÊ THỊ HƯƠNG", "LÊ THỊ HƯƠNG", "Thôn Phú Thuận, Xã Nam Đông", ""),
-        new("NTD", "BÁN CHO NGƯỜI TIÊU DÙNG", "", "")
+        new("NTD", "BÁN CHO NGƯỜI TIÊU DÙNG", "", ""),
+        .. scenario.AdditionalCustomers
     ];
 
     public List<Customer> Suppliers { get; } =
