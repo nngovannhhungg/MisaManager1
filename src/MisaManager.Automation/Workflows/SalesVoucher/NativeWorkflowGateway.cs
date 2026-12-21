@@ -276,6 +276,11 @@ public sealed partial class NativeWorkflowGateway : IWorkflowNativeGateway
         try
         {
             Use(context.Invoice);
+            // HĐ 19 (0.2.266): the failure UI capture was cut off after 8 s while still reading MISA, and the Bỏ that follows
+            // it was refused at once (NATIVE_OWNER_UNAVAILABLE), which stopped the batch. Bỏ waits for that read to return.
+            if (transition.To == WorkflowStatus.Discarded
+                && !await input.WaitNativeOwnerAsync(TimeSpan.FromMilliseconds(DiscardLockedMilliseconds), token))
+                Trace.TraceWarning("MISA vẫn chưa trả lời thao tác trước sau khi chờ để Bỏ chứng từ.");
             var stale = transition.Action == WorkflowRunner.ResolveStaleAction;
             var window = BindTarget(context, activate: transition.Action is not ("verify_only" or WorkflowRunner.ResolveStaleAction),
                 anyProfileRevision: stale,
@@ -423,17 +428,17 @@ public sealed partial class NativeWorkflowGateway : IWorkflowNativeGateway
                     case WorkflowStatus.TotalsVerified:
                         var reconciliation = await ReadReconciliationAsync(context, token);
                         comparison = reconciliation;
-                        if (!reconciliation.Matched) throw new AutomationException("RECONCILIATION_FAILED", "Đối chiếu dòng/tổng chưa khớp nguồn.");
+                        if (!reconciliation.Matched) throw new AutomationException("RECONCILIATION_FAILED", "Đối chiếu dòng/tổng chưa khớp nguồn" + MismatchList(reconciliation));
                         break;
                     case WorkflowStatus.AwaitingSave:
                         // TotalsVerified already read every field and total; reuse it unless values were input since.
                         var settled = await ReadReconciliationAsync(context, token, reuseMatched: true);
-                        if (!settled.Matched) throw new AutomationException("RECONCILIATION_FAILED", "Đối chiếu dòng/tổng chưa khớp nguồn.");
+                        if (!settled.Matched) throw new AutomationException("RECONCILIATION_FAILED", "Đối chiếu dòng/tổng chưa khớp nguồn" + MismatchList(settled));
                         break;
                     case WorkflowStatus.Saved:
                         var beforeSave = await ReadReconciliationAsync(context, token, reuseMatched: true);
                         comparison = beforeSave;
-                        if (!beforeSave.Matched) throw new AutomationException("RECONCILIATION_FAILED", "Chứng từ đã đổi; không Cất.");
+                        if (!beforeSave.Matched) throw new AutomationException("RECONCILIATION_FAILED", "Chứng từ đã đổi; không Cất" + MismatchList(beforeSave));
                         Entering("save");
                         // R20 exposes txtRefNo only on the receipt tab, including during a save prompt.
                         await VerifyVoucherIdentity(context, await input.CaptureAsync(token), token);
@@ -1888,6 +1893,15 @@ public sealed partial class NativeWorkflowGateway : IWorkflowNativeGateway
     // Texts also compare by TextKey, so tone placement, look-alike letters and invisible characters never cause a mismatch.
     private bool Match(string expected, string? actual, NativeValueKind kind) => NativeComparison.Matches(expected, actual, kind, Culture)
         || kind == NativeValueKind.Text && actual is not null && TextKey.Canonical(expected) == TextKey.Canonical(actual);
+    // The report kept no comparison for HĐ 19, so the message names what differs: ": customer_tax (nguồn …, MISA …)".
+    internal static string MismatchList(ReconciliationResult result)
+    {
+        var wrong = result.Values.Where(value => !value.Matched).ToArray();
+        if (wrong.Length == 0) return ".";
+        return ": " + string.Join("; ", wrong.Take(4).Select(value => $"{value.Field} (nguồn {value.Expected}, MISA {value.Actual ?? "trống"})"))
+            + (wrong.Length > 4 ? $"; … (+{wrong.Length - 4})" : "") + ".";
+    }
+
     // Names compare ignoring case, spacing, punctuation and the e-invoice's extra wording; the item code is the
     // authoritative identity.
     private static bool CatalogNameMatch(string expected, string? actual)

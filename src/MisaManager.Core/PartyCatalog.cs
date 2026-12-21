@@ -346,14 +346,18 @@ public sealed partial class PartyCatalogStore
         Index[] lists;
         lock (gate) lists = [customerLookup, suppliers];
         var tax = TaxKey(taxCode);
+        // A listed MST other than the invoice's (a branch MST counts as its company) is another party with the same name:
+        // HĐ 19 (0.2.266): a buyer identified by CCCD was matched by name to a namesake customer with another MST.
+        PartyCatalogEntry[] SameParty(PartyCatalogEntry[] entries) => tax.Length == 0 ? entries
+            : [.. entries.Where(entry => TaxKey(entry.TaxCode) is var other
+                && (other.Length == 0 || other == tax || other.Length is 10 or 13 && tax.Length is 10 or 13 && other[..10] == tax[..10]))];
         var tiers = new (string Method, Func<Index, PartyCatalogEntry[]> Find)[]
         {
-            ("trùng tên", index => index.ByName.GetValueOrDefault(NameKey(name)) ?? []),
+            ("trùng tên", index => SameParty(index.ByName.GetValueOrDefault(NameKey(name)) ?? [])),
             ("trùng mã số thuế", index => tax.Length == 0 ? [] : index.ByTax.GetValueOrDefault(tax) ?? []),
-            ("tên gần đúng", index => index.ByRelaxedName.GetValueOrDefault(RelaxedKey(name)) ?? []),
+            ("tên gần đúng", index => SameParty(index.ByRelaxedName.GetValueOrDefault(RelaxedKey(name)) ?? [])),
             // A different MST means a different party, so a name without its business form never overrides it.
-            ("tên bỏ hình thức kinh doanh", index => (index.ByCoreName.GetValueOrDefault(CoreKey(name)) ?? [])
-                .Where(entry => tax.Length == 0 || TaxKey(entry.TaxCode) is var other && (other.Length == 0 || other == tax)).ToArray())
+            ("tên bỏ hình thức kinh doanh", index => SameParty(index.ByCoreName.GetValueOrDefault(CoreKey(name)) ?? []))
         };
         foreach (var (method, find) in tiers)
             for (var role = 0; role < lists.Length; role++)

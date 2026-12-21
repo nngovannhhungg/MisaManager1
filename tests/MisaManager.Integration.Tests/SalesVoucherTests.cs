@@ -760,6 +760,62 @@ public sealed class SalesVoucherTests : UiTest
         Assert.Equal("1034", Assert.Single(misa.State().Vouchers).InvoiceNumber);
     }, new FakeScenario(LineErrorRow: 1));
 
+    // Report 0.2.266, HĐ 19: a buyer identified by CCCD has the name of a listed customer with another MST, who was chosen
+    // by name; MISA filled that MST and the reconciliation failed. A namesake with another MST is not the buyer.
+    private static readonly FakeCustomer Namesake = new("MAU", "NGUYỄN THỊ MẪU", "Thôn 1, Xã Phú Lộc", "3300999111");
+    private static readonly Party PersonalIdBuyer = new("NGUYỄN THỊ MẪU", "046199000123", "Thôn 2, Xã Phú Lộc", "", ValuePresence.Provided);
+
+    [Fact]
+    public Task NamesakeWithAnotherTaxCodeIsNotTheBuyer() => WithFakeAsync(async (misa, harness, token) =>
+    {
+        var invoice = Invoices.Build(TempDirectory(misa), "1019", PersonalIdBuyer,
+            Invoices.Line(0, "HH_06", "Rồng đỏ 200SL - Chai 100ml", "Chai", 2, 10_000, "5%"));
+
+        var result = await harness.RunAsync(invoice, misa, token, discardOnFailure: true);
+
+        Assert.True(result.Outcome == "saved", Describe(result));
+        var created = Assert.Single(misa.State().CreatedCustomers ?? []);
+        Assert.NotEqual(Namesake.Code, created.Code);
+        Assert.Equal("046199000123", created.IdNumber);
+        Assert.Equal(created.Code, Assert.Single(misa.State().Vouchers).CustomerCode);
+    }, new FakeScenario(AdditionalCustomers: [Namesake]), customers: [new(Namesake.Code, Namesake.Name, Namesake.TaxCode)]);
+
+    // Report 0.2.266, HĐ 19: after the reconciliation failed, the failure UI capture was cut off after 8 s while its read
+    // was still running in MISA, so Bỏ was refused at once ("MISA chưa trả lời thao tác trước đó") and the batch stopped.
+    // Bỏ now waits for that read to return, closes the voucher without Cất, and the next invoice is entered.
+    [Fact]
+    public Task BoWaitsForTheCutOffFailureCaptureAndTheNextInvoiceIsSaved() => WithFakeAsync(async (misa, harness, token) =>
+    {
+        var captures = 0;
+        harness.Gateway.FailureObserver = async (_, _) =>
+        {
+            if (Interlocked.Increment(ref captures) != 1) return;
+            using var cutOff = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
+            try { await harness.Owner.RunAsync(() => { Thread.Sleep(4000); return 0; }, cutOff.Token); }
+            catch (AutomationException error) when (error.Code == "NATIVE_CALL_INTERRUPTED") { }
+        };
+        // The Excel code of the namesake carries another MST than the invoice, so the buyer MST cannot reconcile.
+        var failing = Invoices.Build(TempDirectory(misa), "1019", PersonalIdBuyer with { Code = Namesake.Code },
+            Invoices.Line(0, "HH_06", "Rồng đỏ 200SL - Chai 100ml", "Chai", 2, 10_000, "5%"));
+
+        var result = await harness.RunAsync(failing, misa, token, discardOnFailure: true);
+
+        Assert.Equal(1, captures);
+        Assert.True(result.Outcome == WorkflowRunner.ErrorDiscardedOutcome, Describe(result));
+        Assert.True(result.MisaClean, Describe(result));
+        Assert.Equal(WorkflowStatus.Discarded, result.Context.Snapshot.Status);
+        Assert.Equal("RECONCILIATION_FAILED", result.Context.Snapshot.LastErrorCode);
+        Assert.Contains("customer_tax", result.Context.Snapshot.LastMessage, StringComparison.Ordinal);
+        Assert.Empty(misa.State().Vouchers);
+
+        var next = Invoices.Build(TempDirectory(misa), "1020", Invoices.AV,
+            Invoices.Line(0, "HH_06", "Rồng đỏ 200SL - Chai 100ml", "Chai", 1, 10_000, "5%"));
+        var saved = await harness.RunAsync(next, misa, token, discardOnFailure: true);
+
+        Assert.True(saved.Outcome == "saved", Describe(saved));
+        Assert.Equal("1020", Assert.Single(misa.State().Vouchers).InvoiceNumber);
+    }, new FakeScenario(AdditionalCustomers: [Namesake]), customers: [new(Namesake.Code, Namesake.Name, Namesake.TaxCode)]);
+
     // HĐ 81 (C26MLV): R20 warns the buyer's MST may have stopped operating and asks "tiếp tục Cất không?"; user: bấm Có.
     [Fact]
     public Task TaxpayerStatusWarningOnSaveIsAnsweredYes() => WithFakeAsync(async (misa, harness, token) =>
